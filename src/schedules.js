@@ -108,7 +108,10 @@ export const schedulerWeek = (hass, st) => {
       if (from === null) return null;
       const act = (Array.isArray(a.actions) && a.actions[i]) || {};
       const data = act.service_data || act.data || {};
-      const temp = Number(data.temperature ?? data.target_temp_low);
+      // A target set on a helper (input_number.set_value, number.set_value: a thermostat driven by automations) is a
+      // temperature too.
+      const value = /^(input_)?number\.set_value$/.test(String(act.service || "")) ? data.value : undefined;
+      const temp = Number(data.temperature ?? data.target_temp_low ?? value);
       const preset = data.preset_mode ?? data.option;
       return { from, to: e !== undefined ? slotMinutes(e, sun) : null, off: offAction(act), temp: Number.isFinite(temp) ? temp : null, preset: preset == null ? null : String(preset) };
     })

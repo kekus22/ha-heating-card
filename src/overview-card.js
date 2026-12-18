@@ -30,6 +30,8 @@ export const OV_DETAILS = ["card", "more-info", "none"];
 // After the confirmation closes, clicks on the card are ignored for this long: the second click of a double click on
 // Confirm would otherwise land on the tile under it.
 export const CONFIRM_GUARD = 400;
+// A quick action setting the zones' own mode helper (`mode`) to one of its options.
+export const OV_MODE = "mode:";
 export const listOf = (v) => [].concat(v ?? []).filter((x) => x != null && x !== "");
 
 export class HeatingOverviewCard extends HeatingMiniCard {
@@ -155,6 +157,17 @@ export class HeatingOverviewCard extends HeatingMiniCard {
       const z = m.z;
       const calls = [];
       let there = false;
+      if (order.startsWith(OV_MODE)) {
+        const opt = order.slice(OV_MODE.length);
+        const st = z.mode ? this._st(z.mode) : null;
+        if (st && (st.attributes.options || []).includes(opt)) {
+          if (st.state === opt) there = true;
+          else calls.push([z.mode.split(".")[0], "select_option", { entity_id: z.mode, option: opt }]);
+        }
+        if (calls.length || there) zones.push({ m, calls });
+        else skipped.push(m);
+        continue;
+      }
       if (z.id && m.online) {
         const a = this._st(z.id).attributes;
         const f = a.supported_features || 0;
@@ -268,16 +281,37 @@ export class HeatingOverviewCard extends HeatingMiniCard {
     return `<div class="stats">${stats.join("")}</div>${counts.length ? `<div class="counts">${counts.join("")}</div>` : ""}`;
   }
 
+  // The options of the zones' own mode helpers (`mode`), in the order they come.
+  _modeOrders(models) {
+    const out = [];
+    for (const m of models) {
+      const st = m.z.mode ? this._st(m.z.mode) : null;
+      for (const o of st?.attributes.options || []) if (!out.includes(OV_MODE + o)) out.push(OV_MODE + o);
+    }
+    return out;
+  }
+
+  // An action's name, icon and color: a mode with a schedule (`mode_schedules`) gets the calendar, the others the hand.
+  _orderLook(o, models) {
+    if (!o.startsWith(OV_MODE)) return { text: this._t(`p_${o}`), icon: OV_ICONS[o], color: OV_COLORS[o] };
+    const opt = o.slice(OV_MODE.length);
+    const zone = models.find((m) => m.z.mode && (this._st(m.z.mode)?.attributes.options || []).includes(opt))?.z;
+    const scheduled = models.some((m) => m.z.modeSchedules?.[opt]);
+    return { text: zone ? this._attrLabel(zone.mode, "options", opt) : opt, icon: scheduled ? "calendar" : "manual", color: "var(--primary-color, #03a9f4)" };
+  }
+
   _actions(models) {
-    const orders = listOf(this._config.actions ?? OV_DEFAULT_ACTIONS).filter((o) => OV_ORDERS.includes(o));
+    // Zones with their own mode helper: the quick actions are its options, unless `actions` says otherwise.
+    const modes = this._config.actions == null ? this._modeOrders(models) : [];
+    const orders = modes.length ? modes : listOf(this._config.actions ?? OV_DEFAULT_ACTIONS).filter((o) => OV_ORDERS.includes(o));
     if (!orders.length) return "";
     const label = this._t("ov_actions");
     const buttons = orders.map((o) => {
       const plan = this._plan(o, models);
       // Every zone it reaches already there: shown as the home's current order.
       const done = plan.zones.length > 0 && !plan.calls.length;
-      const text = this._t(`p_${o}`);
-      return `<button class="act${done ? " on" : ""}" data-action="order" data-value="${o}" style="--ac:${OV_COLORS[o]}" title="${esc(`${label} · ${text}`)}" aria-pressed="${done}"${plan.calls.length ? "" : " disabled"}>${svgIcon(OV_ICONS[o])}<span class="al2">${esc(text)}</span></button>`;
+      const { text, icon, color } = this._orderLook(o, models);
+      return `<button class="act${o.startsWith(OV_MODE) ? " mode" : ""}${done ? " on" : ""}" data-action="order" data-value="${esc(o)}" style="--ac:${color}" title="${esc(`${label} · ${text}`)}" aria-pressed="${done}"${plan.calls.length ? "" : " disabled"}>${svgIcon(icon)}<span class="al2">${esc(text)}</span></button>`;
     });
     return `<div class="actions" role="group" aria-label="${esc(label)}"><span class="al">${esc(label)}</span>${buttons.join("")}</div>`;
   }
@@ -368,9 +402,15 @@ export class HeatingOverviewCard extends HeatingMiniCard {
       `<div class="${cls.join(" ")}" style="--zc:${m.color}"${open ? ` role="button" tabindex="0" data-action="open" data-zone="${i}"` : ""} aria-label="${esc(label)}">${heat}` +
       `${this._tileLook(m, icon)}${c.compact && m.alerts.length ? '<span class="adot"></span>' : ""}</div>` +
       `<span class="sdot${m.alerts.length ? " warn" : m.online && (m.on || m.heating) ? " on" : ""}" aria-hidden="true"></span>` +
-      `<div class="tname">${esc(z.name)}</div><div class="ttemp">${temp}${target}</div><div class="tsub">${esc(status)}</div>` +
+      `<div class="tname">${esc(z.name)}</div><div class="ttemp">${temp}${target}</div><div class="tsub">${esc(status)}</div>${m.online && c.show_controls !== false ? this._tileMode(z) : ""}` +
       `<div class="tmore">${more.join("")}</div></div>`
     );
+  }
+
+  // The zone's own mode (`mode`): a small list under the tile's state line.
+  _tileMode(z) {
+    const list = this._modeSelect(z);
+    return list ? `<label class="tmode">${list}</label>` : "";
   }
 
   // The zone's own device drawn small (wall thermostat, radiator or valve, with its animations), as the tiles of the
@@ -387,15 +427,15 @@ export class HeatingOverviewCard extends HeatingMiniCard {
   _confirmHtml(models) {
     const o = this._confirm.order;
     const plan = this._plan(o, models);
-    const text = this._t(`p_${o}`);
+    const { text, icon, color } = this._orderLook(o, models);
     const names = plan.zones.map((x) => x.m.z.name).join(", ");
     const skipped = plan.skipped.map((m) => m.z.name).join(", ");
     return (
-      `<div class="backdrop" data-action="confirm_backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="hc-ov-${this._uid}" style="--ac:${OV_COLORS[o]}">` +
-      `<div class="msg" id="hc-ov-${this._uid}">${svgIcon(OV_ICONS[o])}<span>${esc(this._t("ov_confirm", { mode: text }))}</span></div>` +
+      `<div class="backdrop" data-action="confirm_backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="hc-ov-${this._uid}" style="--ac:${color}">` +
+      `<div class="msg" id="hc-ov-${this._uid}">${svgIcon(icon)}<span>${esc(this._t("ov_confirm", { mode: text }))}</span></div>` +
       `<div class="mzones">${esc(names)}</div>${skipped ? `<div class="mskip">${esc(this._t("ov_skipped", { list: skipped }))}</div>` : ""}` +
       `<div class="modal-actions"><button class="btn" data-action="confirm_cancel">${esc(this._t("ov_cancel"))}</button>` +
-      `<button class="btn primary" data-action="confirm_ok">${svgIcon(OV_ICONS[o])}<span>${esc(this._t("ov_apply"))}</span></button></div></div></div>`
+      `<button class="btn primary" data-action="confirm_ok">${svgIcon(icon)}<span>${esc(this._t("ov_apply"))}</span></button></div></div></div>`
     );
   }
 

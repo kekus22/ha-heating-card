@@ -1342,3 +1342,114 @@ test("AC option names match whole words and prefer registry keys", async () => {
   assert.equal(switchInfo("switch.ac_mode_silencieux")[2], "quiet");
   assert.equal(switchInfo("switch.ac_quiet", "health_mode")[2], "health");
 });
+
+test("a zone's own mode helper picks the schedule shown, names the mode and sets it from a list", () => {
+  const hass = mockHass();
+  const plan = (value, tags) => ({
+    state: "off",
+    attributes: { friendly_name: tags, weekdays: ["daily"], timeslots: ["00:00:00 - 18:00:00", "18:00:00 - 21:30:00", "21:30:00 - 00:00:00"], actions: [value[0], value[1], value[0]].map((v) => ({ service: "input_number.set_value", data: { value: v } })), entities: ["input_number.salon_target"] },
+  });
+  const mode = (state) => ({ state, attributes: { friendly_name: "Living room mode", options: ["Auto - comfort", "Red day", "Manual"] } });
+  hass.states = {
+    ...hass.states,
+    "climate.salon_thermostat": { ...hass.states["climate.salon_thermostat"], attributes: { ...hass.states["climate.salon_thermostat"].attributes, preset_modes: ["none", "away"], preset_mode: "none" } },
+    "input_select.salon_mode": mode("Auto - comfort"),
+    "switch.schedule_salon_comfort": { ...plan([16, 19], "Comfort plan"), state: "on" },
+    "switch.schedule_salon_red": plan([14, 15], "Red day plan"),
+  };
+  // A target set on a helper (input_number.set_value) is read as the slot's temperature.
+  assert.deepEqual(plain(hc.schedulerWeek(hass, hass.states["switch.schedule_salon_comfort"]))[0], [[0, 1080, 16], [1080, 1290, 19], [1290, 1440, 16]]);
+  const config = {
+    entity: "climate.salon_thermostat",
+    mode: "input_select.salon_mode",
+    mode_schedules: { "Auto - comfort": "switch.schedule_salon_comfort", "Red day": "switch.schedule_salon_red" },
+    collapsed: [],
+  };
+  const c = card(config, hass);
+  let h = html(c);
+  assert.match(h, /Schedule · Comfort plan/);
+  assert.match(h, /title="06:00 PM–09:30 PM · 19 °C"/);
+  // The mode in place of *Manual*, and the list of modes.
+  assert.match(h, /<span>Auto - comfort<\/span>/);
+  assert.doesNotMatch(h, /<span>Manual<\/span><\/div>/);
+  assert.match(h, /<select data-action="zone_mode" data-domain="input_select" data-zone="0" aria-label="Mode">/);
+  assert.match(h, /<option value="Red day">Red day<\/option>/);
+  c._onChange({ target: { tagName: "SELECT", dataset: { action: "zone_mode", domain: "input_select", zone: "0" }, value: "Red day", closest: () => null, blur() {} } });
+  assert.deepEqual(plain(c.calls.at(-1)), ["input_select", "select_option", { entity_id: "input_select.salon_mode", option: "Red day" }]);
+  // Red day: its own plan, even switched off now; Manual: no schedule.
+  hass.states = { ...hass.states, "input_select.salon_mode": mode("Red day") };
+  c.hass = { ...hass };
+  h = html(c);
+  assert.match(h, /Schedule · Red day plan/);
+  hass.states = { ...hass.states, "input_select.salon_mode": mode("Manual") };
+  c.hass = { ...hass };
+  h = html(c);
+  assert.doesNotMatch(h, /Schedule ·/);
+  assert.match(h, /<span>Manual<\/span>/);
+});
+
+test("a mode run by a schedule locks the target, a heating sensor says when the radiator heats, the Scheduler card edits the schedule", () => {
+  const hass = mockHass();
+  const plan = { state: "on", attributes: { friendly_name: "Comfort plan", weekdays: ["daily"], timeslots: ["00:00:00 - 18:00:00", "18:00:00 - 00:00:00"], actions: [16, 19].map((v) => ({ service: "input_number.set_value", data: { value: v } })), entities: ["input_number.salon_target"], tags: ["Salon-CONFORT"] } };
+  const mode = (state) => ({ state, attributes: { options: ["Auto - comfort", "Manual"] } });
+  hass.states = {
+    ...hass.states,
+    "climate.salon_thermostat": { ...hass.states["climate.salon_thermostat"], attributes: { ...hass.states["climate.salon_thermostat"].attributes, hvac_action: "idle", preset_modes: ["none", "away"], preset_mode: "none" } },
+    "input_select.salon_mode": mode("Auto - comfort"),
+    "switch.schedule_salon_comfort": plan,
+    "sensor.salon_radiator_state": { state: "on", attributes: {} },
+  };
+  const config = { entity: "climate.salon_thermostat", mode: "input_select.salon_mode", mode_schedules: { "Auto - comfort": "switch.schedule_salon_comfort" }, heating: "sensor.salon_radiator_state", collapsed: [] };
+  const c = card(config, hass);
+  let h = html(c);
+  // The target without − / + while the schedule sets it.
+  assert.match(h, /class="stepper locked"/);
+  // The zone's mode runs it: no hvac modes nor power button.
+  assert.doesNotMatch(h, /data-action="hvac"/);
+  assert.doesNotMatch(h, /data-action="power"/);
+  assert.match(h, /Target · Schedule/);
+  assert.doesNotMatch(h, /data-action="temp" data-value="1"/);
+  // The mini card likewise: no − / + nor power button.
+  const mini = html(card(config, hass, hc.HeatingMiniCard));
+  assert.doesNotMatch(mini, /data-action="(temp|power)"/);
+  // The mini card's mode list, under the mode's line.
+  assert.match(mini, /<label class="mmode"><select data-action="zone_mode" data-domain="input_select" data-zone="0"/);
+  // The mini card with `schedule_days: today`: today's bar under its lines, a click opening the editor with `schedule_editor`.
+  assert.doesNotMatch(mini, /class="week/);
+  const miniToday = html(card({ ...config, schedule_days: "today" }, hass, hc.HeatingMiniCard));
+  assert.match(miniToday, /<div class="msched"><div class="week today-only">/);
+  assert.equal((miniToday.match(/class="slot"/g) || []).length, 2);
+  // The radiator heats from its sensor, the thermostat idle.
+  assert.equal(c._model(c._zones()[0]).heating, true);
+  hass.states = { ...hass.states, "sensor.salon_radiator_state": { state: "off", attributes: {} } };
+  c.hass = { ...hass };
+  assert.equal(c._model(c._zones()[0]).heating, false);
+  // Manual: the − / + are back.
+  hass.states = { ...hass.states, "input_select.salon_mode": mode("Manual") };
+  c.hass = { ...hass };
+  h = html(c);
+  assert.doesNotMatch(h, /stepper locked/);
+  assert.match(h, /data-action="temp" data-value="1"/);
+  // `schedule_editor` with the Scheduler card installed: the card in place of the week, on the schedule of the mode.
+  hass.states = { ...hass.states, "input_select.salon_mode": mode("Auto - comfort") };
+  assert.match(html(card({ ...config, schedule_editor: true }, hass)), /class="slot"/, "without the Scheduler card, the week");
+  hc.window.customElements.define("scheduler-card", class {});
+  h = html(card({ ...config, schedule_editor: true }, hass));
+  assert.match(h, /<div class="sched-editor" hidden><scheduler-card data-key="switch.schedule_salon_comfort" data-schedule="switch.schedule_salon_comfort"><\/scheduler-card>/);
+  assert.equal((h.match(/class="slot"/g) || []).length, 14, "the week drawn, the Scheduler card hidden");
+  assert.match(h, /class="week editable" data-action="edit_schedule" data-schedule="switch.schedule_salon_comfort" role="button"/);
+  // A click on the drawn schedule opens the Scheduler card's editor on that schedule.
+  const ed = card({ ...config, schedule_editor: true }, hass);
+  html(ed);
+  const opened = [];
+  const sc = { dataset: { schedule: "switch.schedule_salon_comfort" }, schedules: [{ entity_id: "switch.schedule_other" }, { entity_id: "switch.schedule_salon_comfort", schedule_id: "a1" }], _handleEditClick: (ev, item) => opened.push(item.schedule_id) };
+  Object.defineProperty(ed, "shadowRoot", { value: { querySelectorAll: () => [{ dataset: { schedule: "switch.schedule_other" } }, sc] } });
+  click(ed, { action: "edit_schedule", schedule: "switch.schedule_salon_comfort" }, "DIV");
+  assert.deepEqual(opened, ["a1"]);
+  assert.match(html(card({ ...config, schedule_days: "today", schedule_editor: true }, hass, hc.HeatingMiniCard)), /<div class="msched"><div class="week today-only editable" data-action="edit_schedule"[^]*<scheduler-card data-key="switch.schedule_salon_comfort"/);
+  // `schedule_days: today`: today's row alone, its slots naming their temperature.
+  h = html(card({ ...config, schedule_days: "today" }, hass));
+  assert.equal((h.match(/class="slot"/g) || []).length, 2);
+  assert.match(h, /class="week today-only"/);
+  assert.match(h, /<span class="sl">19 °C<\/span>/);
+});

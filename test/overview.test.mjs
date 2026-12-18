@@ -303,3 +303,37 @@ test("a tap on a stove unfolds its zone: the stove section is drawn inside the o
   assert.match(html(c), /class="section stove"/);
   assert.match(html(c), /class="stile"/);
 });
+
+test("zones with their own mode helper: the quick actions are its options, each tile a small list to set it", () => {
+  const hass = mockHass();
+  const mode = (state) => ({ state, attributes: { options: ["Auto - comfort", "Red day", "Manual"] } });
+  hass.states = {
+    ...hass.states,
+    "input_select.salon_mode": mode("Auto - comfort"),
+    "input_select.bureau_mode": mode("Manual"),
+    "switch.schedule_salon_comfort": { state: "on", attributes: { weekdays: ["daily"], timeslots: ["00:00:00 - 00:00:00"], actions: [{ service: "input_number.set_value", data: { value: 19 } }], entities: ["input_number.salon"], tags: ["Salon"] } },
+  };
+  const zones = [
+    { entity: "climate.salon_thermostat", mode: "input_select.salon_mode", mode_schedules: { "Auto - comfort": "switch.schedule_salon_comfort" } },
+    { entity: "climate.bureau_thermostat", mode: "input_select.bureau_mode" },
+  ];
+  const c = card({ zones }, hass);
+  const h = html(c);
+  // The modes in place of comfort, eco, frost protection and away.
+  assert.deepEqual([...h.matchAll(/data-action="order" data-value="([^"]*)"/g)].map((m) => m[1]), ["mode:Auto - comfort", "mode:Red day", "mode:Manual"]);
+  assert.doesNotMatch(h, /data-value="eco"/);
+  // Their names stay shown on a narrow card: a mode's icon does not tell it apart.
+  assert.match(h, /<button class="act mode" data-action="order" data-value="mode:Auto - comfort"/);
+  // Each tile's mode list.
+  assert.equal((h.match(/<label class="tmode"><select data-action="zone_mode"/g) || []).length, 2);
+  // Red day, confirmed: both helpers set.
+  click(c, { action: "order", value: "mode:Red day" });
+  assert.match(html(c), /class="modal"/);
+  click(c, { action: "confirm_ok" });
+  assert.deepEqual(plain(c.calls), [
+    ["input_select", "select_option", { entity_id: "input_select.salon_mode", option: "Red day" }],
+    ["input_select", "select_option", { entity_id: "input_select.bureau_mode", option: "Red day" }],
+  ]);
+  // `actions` given: the presets as before.
+  assert.match(html(card({ zones, actions: ["comfort", "eco"] }, hass)), /data-value="eco"/);
+});

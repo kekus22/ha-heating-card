@@ -76,6 +76,9 @@ export const keyOf = (n) => (n.nodeType === 1 ? n.getAttribute("data-key") : nul
 // Nodes the card does not render itself stay where they are, untouched: card-mod's <card-mod> element (its styles),
 // inserted into the shadow root after the card has drawn (#107). Neither matched to the card's markup nor trimmed.
 export const FOREIGN_TAGS = new Set(["card-mod"]);
+// The Scheduler card of nielsfaber, embedded in the schedule section (`schedule_editor`): given its configuration once
+// per schedule, and Home Assistant at every update.
+export const SCHEDULER_CARD = "scheduler-card";
 export const foreignNode = (n) => n.nodeType === 1 && FOREIGN_TAGS.has(n.localName);
 export const patchChildren = (cur, next) => {
   const all = [...cur.childNodes];
@@ -376,6 +379,31 @@ export class HeatingCard extends HTMLElement {
     this._hass = hass;
     this._settle();
     this._update();
+    this._feedEditors();
+  }
+
+  // The embedded Scheduler cards: their configuration (the schedule's tags and entities, so only the schedule of the
+  // current mode is listed, to edit in place), set again when the schedule shown changes, and Home Assistant.
+  _feedEditors() {
+    for (const el of this.shadowRoot?.querySelectorAll?.(SCHEDULER_CARD) || []) {
+      const id = el.dataset.schedule;
+      const a = this._hass?.states[id]?.attributes || {};
+      if (el._hcFor !== id && typeof el.setConfig === "function") {
+        el.setConfig({
+          type: `custom:${SCHEDULER_CARD}`,
+          standard_configuration: false,
+          discover_existing: false,
+          include: [].concat(a.entities || []),
+          tags: [].concat(a.tags || []),
+          time_step: Number(this._config.schedule_time_step) || 15,
+          show_add_button: false,
+          title: false,
+          display_options: { primary_info: ["{action}"], secondary_info: "relative-time" },
+        });
+        el._hcFor = id;
+      }
+      if (el._hcFor === id && el.hass !== this._hass) el.hass = this._hass;
+    }
   }
 
   get hass() {
@@ -438,7 +466,15 @@ export class HeatingCard extends HTMLElement {
     }
     // Several Scheduler switches acting on a found zone: the one enabled now, else the first (chosen at each update,
     // the zones being kept while the entities do not change).
-    const pick = (z, r) => z.schedulers?.find((s) => h.states[s]?.state === "on") || r.schedule;
+    // A zone with a `mode` helper and `mode_schedules`: the schedule of its current mode, none in a mode without one
+    // (a manual mode).
+    const pick = (z, r) => {
+      if (r.modeSchedules) {
+        const own = r.modeSchedules[h.states[r.mode]?.state];
+        return own && h.states[own] ? own : null;
+      }
+      return z.schedulers?.find((s) => h.states[s]?.state === "on") || r.schedule;
+    };
     return c.zones.map(([z, r]) => ({ ...r, name: this._zoneName(z, r.id, r.pilots), schedule: pick(z, r) }));
   }
 
@@ -503,12 +539,16 @@ export class HeatingCard extends HTMLElement {
     // Its energy meter likewise (`energy`, else its device's), for its energy today.
     const pilot_energy = { ...(z.pilot_energy || {}) };
     for (const p of pilots) if (!pilot_energy[p] && own(p)) pilot_energy[p] = pilotEnergyOf(hass, p);
-    return { ...z, index, id, ent, ownTemp, watch, pilots, pilot_power, pilot_energy, switches, underlyingKey: under.join(","), name, missing, schedule: z.schedule && hass.states[z.schedule] ? z.schedule : null };
+    // The zone's mode (`mode`: an input_select or select of the user's own, "Auto - comfort" / "Red day" / "Manual"), and
+    // the schedule each of its options runs (`mode_schedules`, option → schedule).
+    const mode = typeof z.mode === "string" && /^(input_)?select\./.test(z.mode) && hass.states[z.mode] ? z.mode : null;
+    const modeSchedules = mode && z.mode_schedules && typeof z.mode_schedules === "object" && !Array.isArray(z.mode_schedules) ? z.mode_schedules : null;
+    return { ...z, index, id, ent, ownTemp, watch, pilots, pilot_power, pilot_energy, switches, underlyingKey: under.join(","), name, missing, mode, modeSchedules, schedule: z.schedule && hass.states[z.schedule] ? z.schedule : null };
   }
 
   // Every entity the card shows, for the render signature.
   _ids(zones) {
-    return zones.flatMap((z) => [z.id, ...Object.values(z.ent), ...(z.watch || NO_WATCH).battery, ...(z.watch || NO_WATCH).connectivity, ...(z.watch || NO_WATCH).devices.flatMap((d) => d.entities), ...z.pilots, ...z.pilots.map((p) => z.pilot_power?.[p]), ...z.pilots.map((p) => z.pilot_energy?.[p]), ...z.switches, z.schedule, ...(z.schedulers || [])]).filter(Boolean);
+    return zones.flatMap((z) => [z.id, ...Object.values(z.ent), ...(z.watch || NO_WATCH).battery, ...(z.watch || NO_WATCH).connectivity, ...(z.watch || NO_WATCH).devices.flatMap((d) => d.entities), ...z.pilots, ...z.pilots.map((p) => z.pilot_power?.[p]), ...z.pilots.map((p) => z.pilot_energy?.[p]), ...z.switches, z.schedule, ...(z.schedulers || []), z.mode, ...Object.values(z.modeSchedules || {}), z.heating]).filter(Boolean);
   }
 
   // ── Render loop: only when something shown changed (Home Assistant replaces a state object when it changes) ──
@@ -547,6 +587,7 @@ export class HeatingCard extends HTMLElement {
     this._renderError = false;
     this._sig = sig;
     morph(this.shadowRoot, html);
+    this._feedEditors();
     this._fitPill();
     // A new <ha-card> (first render) shows its content once Home Assistant has rendered it, a microtask later: the
     // pill measured before (on an empty card) is measured again then, before the frame is painted.
@@ -641,7 +682,11 @@ export class HeatingCard extends HTMLElement {
       // `heating_from: temperature`: a thermostat that never says it heats (an Aqara W600 over Matter reads `idle` with
       // the room 3 °C under its target) heats while its room is below its target, in heat mode.
       const guess = z.heating_from === "temperature" && m.on && !m.paused && m.cur != null && m.target != null && ["heat", "auto"].includes(m.mode);
-      const action = guess && (!a.hvac_action || a.hvac_action === "idle") ? (m.cur < m.target ? "heating" : "idle") : a.hvac_action;
+      let action = guess && (!a.hvac_action || a.hvac_action === "idle") ? (m.cur < m.target ? "heating" : "idle") : a.hvac_action;
+      // `heating`: a sensor of your own saying whether the radiator heats (on / off), read before the thermostat's
+      // hvac_action (a Tydom radiator driven by automations, say).
+      const heats = z.heating ? this._st(z.heating) : null;
+      if (m.on && !m.paused && heats && !unavailable(heats)) action = /^(on|true|heat|heating|1)$/i.test(heats.state) ? "heating" : "idle";
       m.action = action;
       const variant = variantOf(this._hass, z.id, z.illustration);
       if (FIRES.has(variant)) m.stove = this._stoveModel(z, a, fmt);
@@ -771,6 +816,13 @@ export class HeatingCard extends HTMLElement {
     if (c.show_alerts && m.batteryAlert) m.chips.push(this._chip("battery_low", m.batteryAlert.text, "warn", m.batteryAlert.entity, m.batteryAlert.title));
     if (c.show_alerts && m.offlineAlert) m.chips.push(this._chip("offline", m.offlineAlert.text, "warn", m.offlineAlert.entity, m.offlineAlert.title));
     if (!m.online) m.chips.push(this._chip("offline", this._t("offline"), "", this._mainEntity(z)));
+    // The zone's own mode (`mode`) says how it is run, in place of *Manual* (a thermostat without preset on) or of
+    // nothing: a mode with a schedule gets the calendar, one without the hand.
+    const modeSt = z.mode ? this._st(z.mode) : null;
+    if (modeSt && !unavailable(modeSt) && !m.preset && !m.sensorsOnly) {
+      m.presetText = this._fmtState(z.mode);
+      m.lineIcon = z.modeSchedules?.[modeSt.state] ? "calendar" : "manual";
+    } else m.lineIcon = presetIcon(m.preset || (m.manual ? "manual" : ""));
     m.alert = m.chips.some((x) => x.includes("chip warn"));
     return m;
   }
@@ -1340,8 +1392,8 @@ export class HeatingCard extends HTMLElement {
     const loc = this._locale();
     const cur = m.cur != null ? `<span class="val">${esc(fmtNum(loc, m.cur))}<small> ${esc(this._unit())}</small></span>` : "";
     const target = this._showTarget(m) ? `<span class="arrow">→ ${esc(this._targetText(m))}</span>` : "";
-    if (!cur) return `<div class="big"><span class="state-big">${esc(m.status)}</span></div>${m.presetText ? this._line(presetIcon(m.preset || (m.manual ? "manual" : "")), m.presetText) : ""}`;
-    const line = m.presetText ? this._line(presetIcon(m.preset || (m.manual ? "manual" : "")), m.presetText) : m.pilot ? this._line(PILOT_ICONS[m.pilot], m.status) : "";
+    if (!cur) return `<div class="big"><span class="state-big">${esc(m.status)}</span></div>${m.presetText ? this._line(m.lineIcon, m.presetText) : ""}`;
+    const line = m.presetText ? this._line(m.lineIcon, m.presetText) : m.pilot ? this._line(PILOT_ICONS[m.pilot], m.status) : "";
     return `<div class="big">${cur}${target}</div>${line}`;
   }
 
@@ -1387,8 +1439,9 @@ export class HeatingCard extends HTMLElement {
     const hvac = a.hvac_modes || [];
     // Every mode but off (heat, auto, heat_cool; cool, dry or fan_only for a heat pump set by hand), off being the power
     // button next to them.
-    const modes = hvac.filter((x) => x !== "off");
-    const canOff = hvac.includes("off") || f & CLIMATE_TURN_OFF;
+    // A zone with its own mode (`mode`) is run by it: the thermostat's modes and its power button are left out.
+    const modes = z.mode ? [] : hvac.filter((x) => x !== "off");
+    const canOff = !z.mode && (hvac.includes("off") || f & CLIMATE_TURN_OFF);
     const power = canOff ? this._powerBtn(m, z.index) : "";
     const segs = this._segments("hvac", modes, m.mode, (o) => this._modeLabel(z.id, o), (o) => MODE_ICONS[o], ` data-zone="${z.index}"`);
     // Without mode buttons, the power button sits next to the target instead of on a row of its own.
@@ -1398,7 +1451,11 @@ export class HeatingCard extends HTMLElement {
       const low = this._t("target_low");
       const high = this._t("target_high");
       stepper = `<div class="steppers">${this._stepper(m, "temp_low", m.range.low, low, low)}${this._stepper(m, "temp_high", m.range.high, high, high)}</div>`;
-    } else if (f & CLIMATE_TARGET && this._showTarget(m)) stepper = this._stepper(m, "temp", m.target, this._t("target")) + this._scale(m);
+    } else if (f & CLIMATE_TARGET && this._showTarget(m)) {
+      // A zone whose mode runs a schedule (`mode_schedules`): the schedule sets the target, shown without − / +.
+      const locked = this._targetLocked(z);
+      stepper = this._stepper(m, "temp", m.target, locked ? `${this._t("target")} · ${this._t("schedule")}` : this._t("target"), undefined, locked) + this._scale(m);
+    }
     // The presets (comfort, eco, away, boost, frost protection…) as segmented buttons; a tap on the selected one goes
     // back to none when the entity offers it.
     // `show_presets: false` hides them, a `presets` list keeps only those (an empty list hides the row too).
@@ -1418,7 +1475,44 @@ export class HeatingCard extends HTMLElement {
     // A Versatile Thermostat: the timer button beside the presets (a preset for a while, #62).
     const timer = this._timerButton(m);
     if (timer) presetHtml = `<div class="controls-row">${presetHtml || "<span></span>"}${timer}</div>`;
-    return `<div class="section">${row}${stepper}${presetHtml}${m.on ? this._selects(z, a, f, m.stove) : ""}</div>`;
+    return `<div class="section">${row}${stepper}${presetHtml}${this._modeField(z)}${m.on ? this._selects(z, a, f, m.stove) : ""}</div>`;
+  }
+
+  // A Scheduler component schedule drawn; with `schedule_editor`, a hidden Scheduler card whose editor a click on it opens.
+  _schedulerDrawn(id, now = new Date(), loc = this._locale()) {
+    const st = this._st(id);
+    const editor = this._config.schedule_editor && Array.isArray(st.attributes.tags) && st.attributes.tags.length && globalThis.customElements?.get(SCHEDULER_CARD);
+    const week = this._week(schedulerWeek(this._hass, st), now, loc, editor ? id : null);
+    return editor ? `${week}<div class="sched-editor" hidden><${SCHEDULER_CARD} data-key="${esc(id)}" data-schedule="${esc(id)}"></${SCHEDULER_CARD}></div>` : week;
+  }
+
+  // Opens the Scheduler card's own editor on a schedule, from the hidden card fed by _feedEditors; its more-info else.
+  _editSchedule(id) {
+    const sc = [...(this.shadowRoot?.querySelectorAll(SCHEDULER_CARD) || [])].find((el) => el.dataset.schedule === id);
+    const item = (sc?.schedules || []).find((s) => s.entity_id === id);
+    if (item && typeof sc._handleEditClick === "function") return sc._handleEditClick({ target: this }, item);
+    this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: id }, bubbles: true, composed: true }));
+  }
+
+  // Whether the zone's mode runs a schedule (`mode_schedules`), which then sets the target.
+  _targetLocked(z) {
+    return !!z.modeSchedules?.[this._st(z.mode)?.state];
+  }
+
+  // The zone's mode (`mode`) as a list: a choice calls select_option on its helper.
+  _modeField(z) {
+    const list = this._modeSelect(z);
+    return list ? `<div class="grid"><label class="field"><span>${esc(this._t("zone_mode"))}</span>${list}</label></div>` : "";
+  }
+
+  _modeSelect(z) {
+    const st = z.mode ? this._st(z.mode) : null;
+    const options = st?.attributes.options || [];
+    if (unavailable(st) || options.length < 2) return "";
+    const domain = z.mode.split(".")[0];
+    return `<select data-action="zone_mode" data-domain="${domain}" data-zone="${z.index}" aria-label="${esc(this._t("zone_mode"))}">${options
+      .map((o) => `<option value="${esc(o)}"${o === st.state ? " selected" : ""}>${esc(this._attrLabel(z.mode, "options", o))}</option>`)
+      .join("")}</select>`;
   }
 
   // The timed preset's button (#62): lit while a timed preset runs, its time left in its tooltip.
@@ -1514,8 +1608,10 @@ export class HeatingCard extends HTMLElement {
 
   // One − / + stepper: `action` is temp (single target), temp_low or temp_high. The value is a spin button: arrow keys
   // (and Page Up / Down, Home / End) move it from the keyboard. At the entity's minimum or maximum its button is off.
-  _stepper(m, action, value, label, hint) {
+  _stepper(m, action, value, label, hint, locked = false) {
     const z = m.z;
+    if (locked)
+      return `<div class="stepper locked"><div class="tv" aria-readonly="true"><span class="tval">${esc(fmtNum(this._locale(), value))}<small> ${esc(this._unit())}</small></span><span class="tl">${esc(label)}</span></div></div>`;
     const pending = this._pending?.entity === z.id;
     const btn = (dir, key, icon, disabled) => {
       const text = hint ? `${this._t(key)} (${hint})` : this._t(key);
@@ -1749,7 +1845,7 @@ export class HeatingCard extends HTMLElement {
     const label = `${this._t("schedule")} · ${st.attributes.friendly_name || z.schedule}`;
     const closed = this._isCollapsed("schedule");
     let body = `<div class="sched-state" role="button" tabindex="0" data-entity="${esc(z.schedule)}"><span class="dot ${on ? "on" : "off"}"></span><b>${esc(state)}</b></div>`;
-    if (!closed && isScheduler(st)) body += this._week(schedulerWeek(this._hass, st), now, loc);
+    if (!closed && isScheduler(st)) body += this._schedulerDrawn(z.schedule, now, loc);
     else if (!closed) {
       const entry = SCHEDULES.get(z.schedule);
       if (!entry || (entry.week === undefined && entry.loading)) body += `<div class="muted">${esc(this._t("sch_loading"))}</div>`;
@@ -1760,7 +1856,7 @@ export class HeatingCard extends HTMLElement {
   }
 
   // The week as seven rows (Monday first), the time slots on a 24 h track; today's row carries a "now" line.
-  _week(week, now, loc) {
+  _week(week, now, loc, editFor = null) {
     const dayFmt = new Intl.DateTimeFormat(loc, { weekday: "short" });
     const today = (now.getDay() + 6) % 7;
     const minutes = now.getHours() * 60 + now.getMinutes();
@@ -1779,20 +1875,25 @@ export class HeatingCard extends HTMLElement {
     };
     const what = (temp, preset) => (Number.isFinite(temp) ? ` · ${this._temp(temp)}` : preset ? ` · ${this._presetLabel(null, preset)}` : "");
     const span = ([from, to, temp, preset]) => `${at(from)}–${to >= 1440 ? "24:00" : at(to)}${what(temp, preset)}`;
+    // `schedule_days: today`: today's row alone, each slot naming what it sets when it is wide enough.
+    const todayOnly = this._config.schedule_days === "today";
+    const inner = (s) => (todayOnly && s[1] - s[0] >= 90 ? `<span class="sl">${esc(Number.isFinite(s[2]) ? this._temp(s[2]) : s[3] ? this._presetLabel(null, s[3]) : "")}</span>` : "");
     const rows = week
       .map((slots, i) => {
+        if (todayOnly && i !== today) return "";
         // 2024-01-01 was a Monday.
         const name = dayFmt.format(new Date(2024, 0, 1 + i));
         const t = i === today ? " today" : "";
         const blocks = slots
-          .map((s) => `<span class="slot" style="left:${((s[0] / 1440) * 100).toFixed(2)}%;width:${(((s[1] - s[0]) / 1440) * 100).toFixed(2)}%${shade(s[2], s[3])}" title="${esc(span(s))}"></span>`)
+          .map((s) => `<span class="slot" style="left:${((s[0] / 1440) * 100).toFixed(2)}%;width:${(((s[1] - s[0]) / 1440) * 100).toFixed(2)}%${shade(s[2], s[3])}" title="${esc(span(s))}">${inner(s)}</span>`)
           .join("");
         const nowLine = i === today ? `<span class="now" style="left:${((minutes / 1440) * 100).toFixed(2)}%"></span>` : "";
         const desc = slots.length ? slots.map(span).join(", ") : "—";
         return `<span class="day${t}">${esc(name)}</span><div class="track${t}" role="img" aria-label="${esc(`${name}: ${desc}`)}">${blocks}${nowLine}</div>`;
       })
       .join("");
-    return `<div class="week">${rows}<div class="hours" aria-hidden="true"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div></div>`;
+    const edit = editFor ? ` data-action="edit_schedule" data-schedule="${esc(editFor)}" role="button" tabindex="0" title="${esc(this._t("sch_edit"))}" aria-label="${esc(this._t("sch_edit"))}"` : "";
+    return `<div class="week${todayOnly ? " today-only" : ""}${editFor ? " editable" : ""}"${edit}>${rows}<div class="hours" aria-hidden="true"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div></div>`;
   }
 
   // The thermostat's other switches (child lock, window detection, display…) as option toggles.
@@ -1835,6 +1936,8 @@ export class HeatingCard extends HTMLElement {
         return this._power(z);
       case "timer":
         return this._openTimer(this._model(z));
+      case "edit_schedule":
+        return this._editSchedule(d.schedule);
       case "timer_preset":
         this._timer = { ...this._timer, preset: d.value };
         return this._refresh();
@@ -1885,9 +1988,10 @@ export class HeatingCard extends HTMLElement {
   _onChange(ev) {
     const el = ev.target;
     const d = el?.dataset;
-    if (el?.tagName !== "SELECT" || !["preset", "attr"].includes(d.action)) return;
+    if (el?.tagName !== "SELECT" || !["preset", "attr", "zone_mode"].includes(d.action)) return;
     const z = this._zoneAt(el);
-    if (d.action === "preset") this._call("climate", "set_preset_mode", { entity_id: z.id, preset_mode: el.value });
+    if (d.action === "zone_mode") this._call(d.domain, "select_option", { entity_id: z.mode, option: el.value });
+    else if (d.action === "preset") this._call("climate", "set_preset_mode", { entity_id: z.id, preset_mode: el.value });
     else this._call("climate", d.service, { entity_id: z.id, [d.attr]: d.attr === "humidity" ? Number(el.value) : el.value });
     el.blur();
   }
@@ -2123,7 +2227,12 @@ export class HeatingMiniCard extends HeatingCard {
       const target = this._showTarget(m) ? ` → ${this._targetText(m)}` : "";
       lines.push(`<div class="line">${svgIcon("thermometer")}<span><b>${esc(this._temp(m.cur))}</b>${esc(target)}</span></div>`);
     } else lines.push(`<div class="line">${svgIcon(m.pilot ? PILOT_ICONS[m.pilot] : "radiator")}<span><b>${esc(m.status)}</b></span></div>`);
-    if (m.presetText) lines.push(this._line(presetIcon(m.preset || (m.manual ? "manual" : "")), m.presetText));
+    if (m.presetText) lines.push(this._line(m.lineIcon, m.presetText));
+    // The zone's own mode (`mode`): a small list under its line, a choice calling select_option.
+    if (m.online && c.show_controls) {
+      const list = this._modeSelect(z);
+      if (list) lines.push(`<label class="mmode">${list}</label>`);
+    }
     // The pilot wire radiators' energy today, and its cost with `price`.
     const kwh = c.show_sensors ? this._zoneEnergy(z) : null;
     if (kwh != null) lines.push(this._line("energy", `${this._t("energy_today")} ${this._energyText(kwh)}`));
@@ -2147,13 +2256,16 @@ export class HeatingMiniCard extends HeatingCard {
       if (bo.fuel != null) parts.push(`${this._t("fuel")} ${fmtNum(this._locale(), bo.fuel, 0)} %`);
       if (parts.length) lines.push(this._line("boiler", parts.join(" · ")));
     }
+    // `schedule_days: today`: today's Scheduler schedule under the lines, a click opening its editor with `schedule_editor`.
+    const sst = z.schedule && c.schedule_days === "today" ? this._st(z.schedule) : null;
+    if (sst && isScheduler(sst)) lines.push(`<div class="msched">${this._schedulerDrawn(z.schedule)}</div>`);
     // A zone of room sensors only keeps its sensor chips (humidity…): they are all it has to show (#60).
     const chips = m.chips.filter((x) => x.includes("chip warn") || !m.online || m.sensorsOnly);
     const btns = [];
     if (m.online && c.show_controls && z.id) {
       const st = this._st(z.id);
       const a = st.attributes;
-      if (!m.range && this._showTarget(m) && (a.supported_features || 0) & CLIMATE_TARGET) {
+      if (!m.range && this._showTarget(m) && (a.supported_features || 0) & CLIMATE_TARGET && !this._targetLocked(z)) {
         for (const [v, icon, key, off] of [
           ["-1", "minus", "temp_down", m.target <= m.min],
           ["1", "plus", "temp_up", m.target >= m.max],
@@ -2162,7 +2274,7 @@ export class HeatingMiniCard extends HeatingCard {
       }
       const timer = this._timerButton(m);
       if (timer) btns.push(timer);
-      if ((a.hvac_modes || []).includes("off") || (a.supported_features || 0) & CLIMATE_TURN_OFF)
+      if (!z.mode && ((a.hvac_modes || []).includes("off") || (a.supported_features || 0) & CLIMATE_TURN_OFF))
         btns.push(this._powerBtn(m, 0));
     }
     return (
