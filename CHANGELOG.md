@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.18.0 - 2026-12-18
+
+### Features
+
+- A zone's own mode helper (`mode`, an `input_select`): shown in place of the preset, set from a *Mode* list, and with `mode_schedules` the schedule of the current mode is the one drawn
+- A zone with its own mode hides the thermostat's modes and power button; while that mode runs a schedule, its target is shown read-only
+- `heating`: a sensor of your own saying when the radiator heats
+- `schedule_editor`: a click on a drawn Scheduler schedule opens the Scheduler card's editor on it
+- `schedule_days: today`: draw today's schedule alone, in the mini card too
+- The mini card and the overview's tiles set a zone's mode from a small list; the overview's quick actions are then the modes
+- Scheduler slots setting a target helper (`input_number.set_value`, `number.set_value`) are shaded by that temperature
+
 ## 1.17.0 - 2026-12-15
 
 ### Features

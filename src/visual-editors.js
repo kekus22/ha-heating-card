@@ -95,6 +95,7 @@ export class HeatingCardEditor extends HTMLElement {
         { name: "schedule", selector: { entity: { filter: [{ domain: "schedule" }, { domain: "switch", integration: "scheduler" }] } } },
         { name: "window", selector: { entity: { domain: "binary_sensor" } } },
       ] },
+      { name: "mode", selector: { entity: { domain: ["input_select", "select"] } } },
       { name: "illustration", selector: { select: { mode: "dropdown", options: ["auto", ...ILLUSTRATIONS].map((v) => ({ value: v, label: tr(`ill_${v}`) })) } } },
       { type: "grid", name: "", schema: ["switch_on", "switch_off"].map((name) => ({ name, selector: { select: { mode: "dropdown", options: PILOT_ORDER.map((v) => ({ value: v, label: tr(`p_${v}`) })) } } })) },
     ];

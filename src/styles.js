@@ -310,7 +310,34 @@ export const BANNER_STYLE = `
   @container (max-width: 190px) { .bscene { display: none; } .htext { right: var(--hc-zw, 8px); } }
 `;
 
-export const FULL_STYLE = `
+// Dropdowns, in the full card and the mini card (its mode list).
+export const SELECT_STYLE = `
+  select { font: inherit; font-size: 13px; color: var(--primary-text-color); padding: 7px 28px 7px 10px; border-radius: 10px; width: 100%;
+           border: 1px solid var(--divider-color, rgba(128,128,128,.25)); appearance: none; -webkit-appearance: none; cursor: pointer;
+           background: var(--secondary-background-color, rgba(128,128,128,.1)) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23888' d='M7 10l5 5 5-5z'/%3E%3C/svg%3E") no-repeat right 6px center / 20px; }
+  select:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline-offset: 1px; }
+`;
+
+// The drawn schedule (full card, and the mini card with `schedule_days: today`).
+export const WEEK_STYLE = `
+  /* Weekly schedule: one row per day, its time slots in the accent color, today highlighted with a "now" line. */
+  .week { display: grid; grid-template-columns: auto 1fr; gap: 3px 8px; align-items: center; font-size: 11px; }
+  .week .day { color: var(--secondary-text-color); text-transform: capitalize; font-variant-numeric: tabular-nums; }
+  .week .day.today { color: var(--primary-text-color); font-weight: 600; }
+  .week .track { position: relative; height: 10px; border-radius: 5px; background: var(--secondary-background-color, rgba(128,128,128,.15)); overflow: hidden; }
+  .week .slot { position: absolute; top: 0; bottom: 0; border-radius: 5px; background: color-mix(in srgb, var(--hc-color) 75%, transparent); }
+  .week .track.today { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hc-color) 45%, transparent); }
+  .week .now { position: absolute; top: -1px; bottom: -1px; width: 2px; margin-left: -1px; background: var(--primary-text-color); border-radius: 1px; animation: hc-pulse 2s ease-in-out infinite; }
+  .week .hours { grid-column: 2; display: flex; justify-content: space-between; color: var(--secondary-text-color); font-size: 10px; font-variant-numeric: tabular-nums; }
+  .week.today-only .track { height: 20px; border-radius: 6px; }
+  .week.today-only .slot { border-radius: 6px; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .week.today-only .slot .sl { font-size: 10px; font-weight: 600; color: var(--text-primary-color, #fff); white-space: nowrap; overflow: hidden; }
+  .week.editable { cursor: pointer; border-radius: 6px; }
+  .week.editable:hover .track { filter: brightness(1.08); }
+  .week.editable:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+`;
+
+export const FULL_STYLE = `${WEEK_STYLE}
   /* Zones: text tabs, the selected one underlined in its color. */
   .zones { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; margin: 0 -2px; padding: 0 2px;
            border-bottom: 1px solid var(--divider-color, rgba(128,128,128,.2)); }
@@ -344,10 +371,7 @@ export const FULL_STYLE = `
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 6px; }
   .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
   .field > span { font-size: 11px; color: var(--secondary-text-color); }
-  select { font: inherit; font-size: 13px; color: var(--primary-text-color); padding: 7px 28px 7px 10px; border-radius: 10px; width: 100%;
-           border: 1px solid var(--divider-color, rgba(128,128,128,.25)); appearance: none; -webkit-appearance: none; cursor: pointer;
-           background: var(--secondary-background-color, rgba(128,128,128,.1)) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23888' d='M7 10l5 5 5-5z'/%3E%3C/svg%3E") no-repeat right 6px center / 20px; }
-  select:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline-offset: 1px; }
+  ${SELECT_STYLE}
   .controls-row { display: flex; align-items: center; gap: 8px; }
   .controls-row .segments, .controls-row .target { flex: 1; min-width: 0; }
   /* The power button next to the target: the stepper stays centered on the card, the button keeps its room. */
@@ -364,17 +388,10 @@ export const FULL_STYLE = `
   .pilot-name .pw-power, .pilot-name .pw-power span { flex: none; overflow: visible; }
   .pilot-name .pw-energy .es { display: none; }
   @container (max-width: 300px) { .pilot-name .pw-energy .el { display: none; } .pilot-name .pw-energy .es { display: inline; } }
-  /* Weekly schedule: one row per day, its time slots in the accent color, today highlighted with a "now" line. */
-  .week { display: grid; grid-template-columns: auto 1fr; gap: 3px 8px; align-items: center; font-size: 11px; }
-  .week .day { color: var(--secondary-text-color); text-transform: capitalize; font-variant-numeric: tabular-nums; }
-  .week .day.today { color: var(--primary-text-color); font-weight: 600; }
-  .week .track { position: relative; height: 10px; border-radius: 5px; background: var(--secondary-background-color, rgba(128,128,128,.15)); overflow: hidden; }
-  .week .slot { position: absolute; top: 0; bottom: 0; border-radius: 5px; background: color-mix(in srgb, var(--hc-color) 75%, transparent); }
-  .week .track.today { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hc-color) 45%, transparent); }
-  .week .now { position: absolute; top: -1px; bottom: -1px; width: 2px; margin-left: -1px; background: var(--primary-text-color); border-radius: 1px; animation: hc-pulse 2s ease-in-out infinite; }
-  .week .hours { grid-column: 2; display: flex; justify-content: space-between; color: var(--secondary-text-color); font-size: 10px; font-variant-numeric: tabular-nums; }
   .sched-state { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--secondary-text-color); }
   .sched-state b { color: var(--primary-text-color); font-weight: 500; }
+  .stepper.locked { justify-content: center; }
+  .stepper.locked .tv { cursor: default; opacity: .85; }
   .sched-state .dot.on { background: var(--hc-color); animation: hc-blink 1.6s ease-in-out infinite; }
   .sched-state .dot.off { background: ${IDLE}; }
   .muted { font-size: 12px; color: var(--secondary-text-color); }
@@ -400,7 +417,12 @@ export const FULL_STYLE = `
   }
 `;
 
-export const MINI_STYLE = `
+export const MINI_STYLE = `${WEEK_STYLE}${SELECT_STYLE}
+  .mmode { display: block; margin: 2px 0 0 22px; }
+  .mmode select { font-size: 12px; padding: 3px 24px 3px 8px; border-radius: 8px; width: auto; max-width: 100%; background-size: 18px; }
+  .msched { margin-top: 2px; container-type: inline-size; }
+  /* A narrow mini card: the slots without their temperatures, too wide for them. */
+  @container (max-width: 240px) { .msched .slot .sl { display: none; } }
   :host { --hc-natural-width: 300px; }
   ha-card { gap: 8px; }
   .header { margin-bottom: 0; }
@@ -437,8 +459,11 @@ export const MINI_STYLE = `
 
 // The overview: the summary tiles, the quick actions, then the zones floor by floor, one tile each; the confirmation of a
 // quick action opens at the top of the card (as in ha-vacuum-card).
-export const OVERVIEW_STYLE = `
+export const OVERVIEW_STYLE = `${SELECT_STYLE}
   :host { --hc-natural-width: 400px; }
+  .tmode { grid-area: mode; display: block; margin-top: 4px; min-width: 0; }
+  .tmode select { font-size: 11px; padding: 2px 20px 2px 6px; border-radius: 7px; background-size: 16px; background-position: right 2px center; }
+  .compact .tmode { display: none; }
   .overview .header { margin-bottom: 0; }
   :is(.tile, .act, .btn):focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline-offset: 1px; }
   /* Summary: zones heating, average temperature (coldest – warmest), average target. */
@@ -477,7 +502,7 @@ export const OVERVIEW_STYLE = `
   .tiles.fixed { grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); }
   /* A zone: its state icon, name, room temperature and target, state, and what needs a look. */
   .tile { position: relative; isolation: isolate; overflow: hidden; box-sizing: border-box; min-width: 0; display: grid; grid-template-columns: 32px minmax(0, 1fr);
-          grid-template-areas: "ic name" "ic temp" "ic sub" "more more"; column-gap: 8px; align-items: center; align-content: start; padding: 8px 16px 8px 8px;
+          grid-template-areas: "ic name" "ic temp" "ic sub" ". mode" "more more"; column-gap: 8px; align-items: center; align-content: start; padding: 8px 16px 8px 8px;
           border-radius: 10px; background: var(--secondary-background-color, rgba(128,128,128,.1)); border: 1px solid transparent; transition: background .2s, border-color .2s; }
   .tile[role="button"] { cursor: pointer; }
   .tile[role="button"]:hover { background: color-mix(in srgb, var(--zc) 10%, var(--secondary-background-color, rgba(128,128,128,.1))); }
@@ -541,7 +566,7 @@ export const OVERVIEW_STYLE = `
      summary stacks. */
   @container (max-width: 360px) {
     .act { padding: 6px 8px; }
-    .act .al2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .act:not(.mode) .al2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   }
   /* Narrow: the summary keeps one row, its icons and ranges left out (the range stays in the tooltip). */
   @container (max-width: 300px) {

@@ -273,6 +273,9 @@ language: en
 | `illustration` | All | `true` | `false` keeps the classic header (round icon, title and status pill) instead of the illustrated one, the device then drawn next to the temperatures. Any other value is the zone's illustration (see [Zone options](#zone-options)) |
 | `illustration_theme` | All | `auto` | Colors of the illustrated header: `auto` (follows the Home Assistant theme: night with a dark theme, day with a light theme), `day` or `night` |
 | `zoom` | Mini, Overview | `true` | Detail button at the top right that unfolds the full card (a click elsewhere folds it back). The full card's options (`show_controls`, `show_sensors`, `show_pilot_wire`, `show_schedule`, `collapsed`…) set the unfolded view, and can be set on the mini card and the overview too, in YAML or in their visual editor |
+| `schedule_editor` | All | `false` | YAML only. With the [Scheduler card](https://github.com/nielsfaber/scheduler-card) installed, a click on the drawn schedule of a Scheduler component schedule (`switch.schedule_*`) with tags opens that card's own editor on it |
+| `schedule_days` | All | `week` | `today`: the schedule section draws today alone (each slot naming its temperature or preset when it is wide enough) instead of the week; the mini card then draws today's Scheduler schedule too |
+| `schedule_time_step` | All | `15` | YAML only. Minutes between the times offered by `schedule_editor` |
 | `language` | All | Auto | Force language: `en`, `fr`, `de`, `es`, `sr`, `sr-Latn`, `it`, `nl`, `pt`, `pl`, `ro`, `da`, `sv`, `bg`, `ru`, `uk`, `hu`, `sk`, `cs`, `sl`, `lv` or `el` (auto-detects from HA settings; `pt-BR` gets European Portuguese) |
 
 ### Overview options
@@ -292,7 +295,7 @@ language: en
 | `detail` | `card` | What a tap on a zone does: `card` unfolds the full card on that zone (back to the overview with the detail button or a click elsewhere), `more-info` opens the more-info dialog of its thermostat (or first pilot wire radiator), `none` nothing |
 | `show_summary` | `true` | The summary: zones heating, average room temperature (coldest – warmest), average target, then the open windows, low batteries, devices offline and pilot wire radiators per order |
 | `show_actions` | `true` | The quick actions for every zone |
-| `actions` | `[comfort, eco, frost, away]` | The quick actions offered: `comfort`, `eco`, `frost`, `away`, `off` (see [Overview](#overview)) |
+| `actions` | `[comfort, eco, frost, away]` | The quick actions offered: `comfort`, `eco`, `frost`, `away`, `off` (see [Overview](#overview)). Without it, zones with their own mode helper (`mode`) get one action per option of that helper instead, setting every such zone to it; their tiles also get a small *Mode* list |
 
 The `zones` option works on the overview too: its zones are then the ones shown, grouped by the floor of their area.
 
@@ -305,6 +308,9 @@ The `zones` option works on the overview too: its zones are then the ones shown,
 | `pilot_wire` | — | Pilot wire radiators: one entity or a list (`select` or `switch`). An entry may also be `{ entity, power, energy }`, with the power and energy sensors of the radiator's relay (YAML only, see below); without them, those of the radiator's own device are used |
 | `temperature` / `humidity` | The thermostat's, or the area's sensors (automatic zones) | Room temperature and humidity sensors. Set by hand, they are read before the thermostat's own room temperature and humidity (while they have a value), the thermostat still setting the target and modes — for a towel rail or a valve that reads a few degrees off. A zone with these sensors only (no `entity` nor `pilot_wire`) reads *Sensors only*: a thermometer for its icon and no device drawn (the header's thermometer alone), never heating, in the neutral color, its humidity chip on the mini card too, *Device offline* only when all its sensors are unavailable |
 | `schedule` | The area's schedule helper, else a Scheduler component schedule acting on the zone's thermostat or radiators (automatic zones) | A `schedule` helper, or a Scheduler component switch (`switch.schedule_*`), drawn as the zone's week |
+| `mode` | — | The zone's own mode, for heating run by your automations: an `input_select` (or `select`) such as *Auto – comfort* / *Red day* / *Manual*. It shows in place of the preset (a calendar for a mode with a schedule, a hand otherwise) and as a *Mode* list in the controls (in the mini card, a small list under the mode's line), a choice calling `select_option`. The thermostat's modes (*Heat*, *Auto*) and its power button are then left out, and while the mode runs a schedule (`mode_schedules`), the target is shown without its − / + buttons |
+| `mode_schedules` | — | YAML only. The schedule each option of `mode` runs (option → `switch.schedule_*` or `schedule` helper): the zone shows the one of its current mode, enabled or not yet, and none in a mode without one (a manual mode). Replaces `schedule` |
+| `heating` | — | A sensor of your own saying whether the radiator heats (`on` / `off`, a `binary_sensor` or a `sensor`): read before the thermostat's `hvac_action` (YAML only) |
 | `window` | The device's open-window sensor | `binary_sensor` raising the *Window open* alert |
 | `illustration` | `auto` | `dial` (round wall thermostat), `radiator`, `valve` (radiator valve), `stove` (pellet or wood stove), `floor` (underfloor heating), `towel` (towel rail), `pellet_boiler`, `gas_boiler` or `oil_boiler`; `auto` picks one from the integration, the device model and name, `radiator` for a pilot wire zone |
 | `icon` | — | An `mdi:` icon instead of the illustration |
@@ -604,13 +610,25 @@ A thermostat turned off or offline is left as it is (only `off` reaches it, as a
 
 The week is read once per state change of the schedule with `schedule.get_schedule`, else with the list of the schedule helpers created in the UI (matched by unique id or name), and shared by every card of the page. The "now" line moves every minute.
 
-A [Scheduler component](https://github.com/nielsfaber/scheduler-component) schedule (`switch.schedule_*`, the one of [scheduler-card](https://github.com/nielsfaber/scheduler-card)) is read from its attributes, nothing to fetch: its days (`daily`, `mon`…`sun`, or `workday` / `weekend` from the [Workday](https://www.home-assistant.io/integrations/workday/) sensor's days, Monday to Friday without it), its slots and their actions. A start alone lasts until the next trigger: the next start of the day, and for the last one of the day, the first start of the next day the schedule runs (through the days it does not run); a slot over midnight ends on the next day; times relative to sunrise or sunset use today's `sun.sun`. Slots that turn the heating off (`turn_off`, `hvac_mode: off`, the pilot wire order *off*) are left out; the others are shaded by the temperature they set, the warmest strongest, or by their preset or pilot wire order (*Comfort* strongest, *Eco* lighter, *Frost protection* and *Away* lightest), named in their tooltip. The state reads *On until …* while a slot runs, *Off until …* between slots, and *Disabled* when the schedule is switched off. In automatic zones (thermostats and radiators without an area included), a zone without a schedule helper takes the Scheduler schedule whose entities include its thermostat or one of its pilot wire radiators; when several do, the one enabled at the time is shown.
+A [Scheduler component](https://github.com/nielsfaber/scheduler-component) schedule (`switch.schedule_*`, the one of [scheduler-card](https://github.com/nielsfaber/scheduler-card)) is read from its attributes, nothing to fetch: its days (`daily`, `mon`…`sun`, or `workday` / `weekend` from the [Workday](https://www.home-assistant.io/integrations/workday/) sensor's days, Monday to Friday without it), its slots and their actions. A start alone lasts until the next trigger: the next start of the day, and for the last one of the day, the first start of the next day the schedule runs (through the days it does not run); a slot over midnight ends on the next day; times relative to sunrise or sunset use today's `sun.sun`. Slots that turn the heating off (`turn_off`, `hvac_mode: off`, the pilot wire order *off*) are left out; the others are shaded by the temperature they set (`temperature`, or the `value` of an `input_number.set_value` / `number.set_value` on a target helper), the warmest strongest, or by their preset or pilot wire order (*Comfort* strongest, *Eco* lighter, *Frost protection* and *Away* lightest), named in their tooltip. The state reads *On until …* while a slot runs, *Off until …* between slots, and *Disabled* when the schedule is switched off. In automatic zones (thermostats and radiators without an area included), a zone without a schedule helper takes the Scheduler schedule whose entities include its thermostat or one of its pilot wire radiators; when several do, the one enabled at the time is shown.
 
 ```yaml
 type: custom:heating-card
 zones:
   - entity: climate.living_room
     schedule: switch.schedule_living_room
+```
+
+A zone run by your own automations, with a mode helper and one Scheduler schedule per mode:
+
+```yaml
+zones:
+  - name: Living room
+    entity: climate.living_room
+    mode: input_select.living_room_heating_mode
+    mode_schedules:
+      Auto - comfort: switch.schedule_living_room_comfort
+      Red day: switch.schedule_living_room_red_day
 ```
 
 ## Development
